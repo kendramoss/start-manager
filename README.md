@@ -22,6 +22,8 @@
 8. **Handoffs:** tells a chat when what it's waiting for from another chat is ready.
 9. **Reports:** the board on demand, and a summary for when you're back.
 
+**Personal rules (optional):** put how you talk and how you like decisions made in `~/.claude/manager/rules.md`. Only the manager reads it, and it stays on your computer.
+
 The manager doesn't do the work itself, and can't approve anything you haven't already approved. The board is kept at `~/.claude/manager/board.md`. Checks run every 10 minutes, only while the manager chat is idle.
 
 ## Install
