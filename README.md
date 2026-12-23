@@ -1,0 +1,34 @@
+# start-manager
+
+`/manager` for Claude Code: turn one chat into the manager of every other open Claude Code chat on your computer. One board, one list of questions for you, no two chats stepping on each other.
+
+```
+/manager                          start: find every open chat, ask each for its status, build the board
+/manager status                   show the board
+/manager assign <chat> <task>     give a task or issue to a chat
+/manager ask <chat|all> <msg>     ask one chat, or all of them, something
+/manager stop                     stop checking and write a final summary
+```
+
+## What it manages
+
+1. **The board:** every open chat, its repo, branch, task, and whether it's working, idle, waiting for you, blocked or done.
+2. **Handing out work:** tasks and issues to idle chats, never the same issue to two chats.
+3. **Collisions:** two chats on the same repo and branch, the same files, or both about to push, render or deploy.
+4. **Questions for you:** every question and approval from every chat in one numbered "Needs you" list. Your answers go back to the right chat.
+5. **Your rules:** reminds chats of your CLAUDE.md rules (approval stops, no deploys, no secrets).
+6. **Progress:** commits, pull requests and finished outputs, opening anything you can look at or listen to.
+7. **Stuck chats:** nudges them, or moves their task to another chat.
+8. **Handoffs:** tells a chat when what it's waiting for from another chat is ready.
+9. **Reports:** the board on demand, and a summary for when you're back.
+
+The manager doesn't do the work itself, and can't approve anything you haven't already approved. The board is kept at `~/.claude/manager/board.md`. Checks run every 10 minutes, only while the manager chat is idle.
+
+## Install
+
+```bash
+git clone https://github.com/kendramoss/start-manager ~/code/start-manager
+~/code/start-manager/install.sh
+```
+
+Or install every skill at once from [start-skills](https://github.com/kendramoss/start-skills). Needs Claude Code with ListAgents, SendMessage and scheduled prompts (CronCreate).
