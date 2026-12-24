@@ -36,6 +36,8 @@ board --once   print it once
 
 Each task is a row: number, done or not, task, time needed, time spent. The task column grows and shrinks with the window. Times come from the task lines in the /overtime log, or from the project's `issue-estimates.md`. When `board` is updated, it reloads in the same window.
 
+**KPI TODAY** counts, for each project on the board since midnight: issues closed, issues filed, issues left open and commits, plus issues closed in the last 7 days. The issue numbers come from GitHub every 2 minutes, through `gh`.
+
 Five parts: **WORKING**, **ON HOLD**, **OVERNIGHT PLAN**, **STUCK** and **NEEDS YOU**. It reads files on your computer, so it uses no tokens. The plan comes from each chat's [/overtime](https://github.com/kendramoss/start-overtime) log, and the Needs you list from the manager's board. A chat counts as stuck when it's busy but silent for 20 minutes, stopped for 30 minutes with tasks left, or closed with work unfinished. In the day (8 AM to midnight), a plan of 10 tasks or fewer is shown under WORKING and ON HOLD instead, because it's being done now. Needs Linux and Python 3.
 
 ## Install

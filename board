@@ -7,18 +7,21 @@
 Columns: number, done or not, task, time needed, time spent. The task column grows with the window.
 A task line in a log can carry its times: "- [ ] Fix login (~30 min, started 09:55)", "- [x] Fix login (~30 min, took 25 min)".
 
-It only reads files on this computer, so it uses no tokens:
+KPI counts issues and commits for the projects on the board. The issue numbers come from GitHub, through gh, every 2 minutes.
+
+Everything else is read from files on this computer. It uses no tokens:
   ~/.claude/sessions/*.json       which chats are open, and busy or idle
   ~/.claude/overtime/<folder>.md  each chat's task list (/overtime)
   <project>/issue-estimates.md    time needed, when the task line has none (/issues)
   ~/.claude/manager/board.md      the manager's notes and the Needs you list (/manager)
 """
-import glob, json, os, re, select, shutil, signal, sys, textwrap, time
+import glob, json, os, re, select, shutil, signal, subprocess, sys, textwrap, threading, time
 
 HOME = os.path.expanduser("~/.claude")
 REFRESH = 5            # seconds
 QUIET = 20 * 60        # busy, but nothing written for this long: stuck
 IDLE = 30 * 60         # idle this long with tasks left: stuck
+KPI_FILE, KPI_EVERY = os.path.expanduser("~/.cache/claude-board/kpi.json"), 120
 DAY = range(8, 24)      # hours when a short overnight plan is shown as today's work
 SHORT = 10             # tasks: a plan this size or smaller is short
 SPIN, FRAMES = "\ue000", "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"   # SPIN marks where the loader is drawn
@@ -124,6 +127,63 @@ def tasks(folder):
         if found:
             return [(mark != " ", text.strip()) for mark, text in found]
     return []
+
+
+def run(*cmd):
+    try: return subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL).stdout.strip()
+    except (OSError, subprocess.SubprocessError): return ""
+
+
+def projects():
+    """Git folders of the open chats, and those named in the manager's chats table."""
+    found = []
+    for path in glob.glob(f"{HOME}/sessions/*.json"):
+        try: s = json.loads(read(path))
+        except ValueError: continue
+        if isinstance(s, dict) and alive(s): found.append(s.get("cwd", ""))
+    table = read(f"{HOME}/manager/board.md").partition("### Chats")[2].partition("\n### ")[0]
+    found += [os.path.expanduser(x) for x in re.findall(r"~/[\w./-]+", table)]
+    return sorted({f.rstrip("/") for f in found if os.path.exists(f"{f}/.git")})
+
+
+def update_kpi():
+    """Count, then save. On any problem the last good numbers stay."""
+    t = time.localtime()
+    zone = time.strftime("%z", t)
+    zone = zone[:3] + ":" + zone[3:]
+    today = time.strftime("%Y-%m-%dT00:00:00", t) + zone
+    week = time.strftime("%Y-%m-%dT00:00:00", time.localtime(time.time() - 6 * 86400)) + zone
+    repos, query = [], []
+    for folder in projects():
+        m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(\.git)?$", run("git", "-C", folder, "remote", "get-url", "origin"))
+        if not m: continue
+        i = len(repos)
+        commits = run("git", "-C", folder, "rev-list", "--count", "--all", "--no-merges", f"--since={today}")
+        repos.append({"name": os.path.basename(folder), "commits": int(commits or 0)})
+        for key, what in (("closed", f"closed:>={today}"), ("filed", f"created:>={today}"), ("week", f"closed:>={week}"), ("open", "is:open")):
+            query.append(f'{key}{i}: search(type: ISSUE, query: "repo:{m[1]} is:issue {what}") {{ issueCount }}')
+    if not repos: return
+    try: data = json.loads(run("gh", "api", "graphql", "-f", "query={" + " ".join(query) + "}"))["data"]
+    except (ValueError, KeyError, TypeError): return
+    for i, repo in enumerate(repos):
+        for key in ("closed", "filed", "week", "open"):
+            repo[key] = data[f"{key}{i}"]["issueCount"]
+    os.makedirs(os.path.dirname(KPI_FILE), exist_ok=True)
+    with open(KPI_FILE + ".new", "w") as f: json.dump({"at": time.time(), "day": today[:10], "repos": repos}, f)
+    os.replace(KPI_FILE + ".new", KPI_FILE)
+
+
+def keep_kpi_fresh():
+    while True:
+        try: update_kpi()
+        except Exception: pass   # the board must never stop because of a count
+        time.sleep(KPI_EVERY)
+
+
+def kpi():
+    try: k = json.loads(read(KPI_FILE))
+    except ValueError: return None
+    return k if k.get("day") == time.strftime("%Y-%m-%d") else None
 
 
 def manager_notes():
@@ -252,6 +312,21 @@ def render(width):
     out.append(bold(f"{time.strftime('%I:%M %p').lstrip('0')}  {len(d['working'])} working, {len(d['hold'])} on hold, "
                     f"{len(d['stuck'])} stuck, {len(d['needs'])} need you"))
     out.append(grey(f"Manager chat: {d['manager'] or 'not open'}"))
+
+    k = kpi()
+    head("KPI TODAY", f"{sum(x['closed'] for x in k['repos'])} issues closed" if k else "", 30)
+    if not k: out.append(grey("  Counting..."))
+    else:
+        cols = (("closed", "Closed"), ("filed", "Filed"), ("open", "Left"), ("commits", "Commits"), ("week", "7 days"))
+        name = max(12, width - 2 - 8 * len(cols))
+        out.append(grey("  " + " " * name + "".join(f"{title:>8}" for _, title in cols)))
+        total = {"name": "Total", **{c: sum(x[c] for x in k["repos"]) for c, _ in cols}}
+        for x in sorted(k["repos"], key=lambda x: -x["closed"]) + [total]:
+            for i, part in enumerate(textwrap.wrap(x["name"], name)):
+                row = f"  {part:<{name}}" + ("" if i else "".join(f"{x[c]:>8}" for c, _ in cols))
+                out.append(bold(row) if x is total else row)
+        if time.time() - k["at"] > 15 * 60: out.append(grey(f"  Counted {ago(time.time() - k['at'])}. GitHub isn't answering."))
+    out.append("")
     line("#", "", "Task", "Needs", "Spent", grey)
 
     now_only = (lambda t: True) if today else (lambda t: t["now"] or t["of"] == 1)
@@ -284,6 +359,7 @@ def render(width):
 
 def live():
     import termios, tty
+    threading.Thread(target=keep_kpi_fresh, daemon=True).start()
     fd = sys.stdin.fileno()
     before = termios.tcgetattr(fd)
     top, lines, drawn, reload = 0, [], 0.0, False
@@ -338,6 +414,8 @@ if __name__ == "__main__":
     if "-h" in sys.argv or "--help" in sys.argv:
         print(__doc__.strip())
     elif "--once" in sys.argv or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        k = kpi()
+        if not k or time.time() - k["at"] > KPI_EVERY: update_kpi()
         print("\n".join(render(shutil.get_terminal_size().columns)).replace(SPIN, "*"))
     else:
         live()
