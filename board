@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""board: every open Claude Code chat on one screen. WORKING, ON HOLD, OVERNIGHT PLAN, STUCK, NEEDS YOU.
+
+  board          live screen, refreshes by itself (arrows scroll, q quits)
+  board --once   print it once
+
+It only reads files on this computer, so it uses no tokens:
+  ~/.claude/sessions/*.json       which chats are open, and busy or idle
+  ~/.claude/overtime/<folder>.md  each chat's task list (/overtime)
+  ~/.claude/manager/board.md      the manager's notes and the Needs you list (/manager)
+"""
+import glob, json, os, re, select, shutil, signal, sys, textwrap, time
+
+HOME = os.path.expanduser("~/.claude")
+REFRESH = 5            # seconds
+QUIET = 20 * 60        # busy, but nothing written for this long: stuck
+IDLE = 30 * 60         # idle this long with tasks left: stuck
+COLOUR = sys.stdout.isatty() or "--colour" in sys.argv
+
+
+def style(text, code):
+    return f"\033[{code}m{text}\033[0m" if COLOUR else text
+
+
+def grey(t): return style(t, "38;5;244")
+def bold(t): return style(t, "1")
+
+
+def read(path):
+    try:
+        with open(path, errors="replace") as f:
+            return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", f.read())
+    except OSError:
+        return ""
+
+
+def ago(seconds):
+    m = int(max(0, seconds) // 60)
+    if m < 1: return "just now"
+    if m < 60: return f"{m} min ago"
+    if m < 1440: return f"{m // 60} h {m % 60} min ago"
+    return f"{m // 1440} d ago"
+
+
+def alive(s):
+    """Still the same process? The start time guards against a reused process id."""
+    try:
+        with open(f"/proc/{int(s['pid'])}/stat") as f:
+            return str(s.get("procStart", "")) in ("", f.read().rsplit(")", 1)[1].split()[19])
+    except (OSError, KeyError, ValueError, IndexError):
+        return False
+
+
+def short(name):
+    return re.sub(r"[- ]hackathon(-\d{4})?( issue batch)?$", "", name) or name
+
+
+def last_activity(sid):
+    times = []
+    for p in glob.glob(f"{HOME}/projects/*/{sid}.jsonl") + glob.glob(f"{HOME}/projects/*/{sid}/**/*.jsonl", recursive=True):
+        try: times.append(os.path.getmtime(p))
+        except OSError: pass
+    return max(times, default=0)
+
+
+def tasks(folder):
+    """[(done, text)] from the newest section that has tasks (newest is at the top)."""
+    for section in re.split(r"^## ", read(f"{HOME}/overtime/{folder}.md"), flags=re.M)[1:]:
+        found = re.findall(r"^\s*- \[([ xX])\] (.+)$", section, flags=re.M)
+        if found:
+            return [(mark != " ", text.strip()) for mark, text in found]
+    return []
+
+
+def manager_notes():
+    text = read(f"{HOME}/manager/board.md")
+    newest = re.split(r"^## ", text, flags=re.M)
+    text = newest[1] if len(newest) > 1 else text
+    part = {}
+    for block in re.split(r"^### ", text, flags=re.M)[1:]:
+        title, _, body = block.partition("\n")
+        part[title.strip().lower()] = body
+    chats = {}
+    for line in part.get("chats", "").splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.startswith("|") and len(cells) >= 6 and cells[0] != "Name" and not cells[0].startswith("---"):
+            chats[cells[0]] = {"task": cells[3], "state": cells[4]}
+    needs = [(n, t) for n, t in re.findall(r"^(\d+)\. (.+)$", part.get("needs you", ""), flags=re.M)
+             if not t.startswith("~~")]
+    needs.sort(key=lambda x: "MOST IMPORTANT" not in x[1])
+    return chats, needs
+
+
+def collect():
+    now = time.time()
+    notes, needs = manager_notes()
+    out = {"working": [], "hold": [], "plan": [], "stuck": [], "needs": [], "manager": None}
+    seen = set()
+    for path in sorted(glob.glob(f"{HOME}/sessions/*.json")):
+        try: s = json.loads(read(path))
+        except ValueError: continue
+        if not isinstance(s, dict) or s.get("parkedJobId") or not alive(s):
+            continue
+        name, status = s.get("name") or "Unnamed chat", s.get("status", "")
+        seen.add(name)
+        if name.lower().startswith("manager"):
+            out["manager"] = "working" if status == "busy" else "open"
+            continue
+        note = notes.get(name, {})
+        state = note.get("state", "")
+        # Chats started in the same folder would share a log, so only use one that belongs to a project.
+        folder = os.path.basename(s.get("cwd", ""))
+        todo = [] if folder == "chat" else tasks(folder)
+        left = [t for done, t in todo if not done]
+        changed = s.get("statusUpdatedAt", 0) / 1000
+        active = max(last_activity(s.get("sessionId", "?")), changed)
+        what = re.sub(r"^\d+\. ", "", left[0]) if left else note.get("task", "")
+        if left and status in ("busy", "idle"):
+            out["plan"].append((name, todo))
+        if re.search(r"\b(stuck|blocked)\b", state, re.I):
+            out["stuck"].append((name, state, what))
+        elif status == "waiting":
+            out["needs"].append((None, f"{short(name)}: this chat is waiting for your answer. Open it."))
+            out["hold"].append((name, "waiting for you in that chat", what))
+        elif status == "busy" and now - active > QUIET:
+            out["stuck"].append((name, f"busy, but nothing new since {ago(now - active)}", what))
+        elif status == "busy":
+            out["working"].append((name, f"active {ago(now - active)}", what))
+        elif left and now - changed > IDLE:
+            out["stuck"].append((name, f"stopped {ago(now - changed)} with {len(left)} left", what))
+        elif left:
+            out["working"].append((name, f"short break, {len(left)} left", what))
+        else:
+            out["hold"].append((name, state or f"idle, last active {ago(now - active)}", note.get("task", "")))
+    for name, note in notes.items():
+        if name not in seen and note["state"].lower().startswith("working"):
+            out["stuck"].append((name, "the chat is closed, but it still had work", note["task"]))
+    out["needs"] += needs
+    return out
+
+
+def wrap(text, width, first="", rest=None, paint=None):
+    """Wrap whole lines, never cut. file:// links become a short name you can ctrl+click."""
+    links = {}
+
+    def swap(m):
+        url = m.group(0).rstrip(".,;:)")
+        tail = m.group(0)[len(url):]
+        bits = url.rstrip("/").split("/")
+        label = "/".join(bits[-2:]) if bits[-1].startswith("index.") else bits[-1]
+        links[label] = url
+        return label + tail
+    text = re.sub(r"file://\S+", swap, re.sub(r"[*`]|~~", "", text))
+    rest = " " * len(first) if rest is None else rest
+    lines = textwrap.wrap(text, max(20, width), initial_indent=first, subsequent_indent=rest,
+                          break_on_hyphens=False) or [first]
+    if paint: lines = [paint(l) for l in lines]
+    if COLOUR:
+        for label, url in links.items():
+            lines = [l.replace(label, f"\033]8;;{url}\033\\\033[4m{label}\033[24m\033]8;;\033\\") for l in lines]
+    return lines
+
+
+def render(width):
+    d = collect()
+    width = min(width, 110)
+    out = []
+
+    def head(title, count, code):
+        label = f" {title} "
+        out.extend(["", (style(label, f"1;97;48;5;{code}") if COLOUR else f"== {title} ==") + f" {count}"])
+
+    def chats(items, empty):
+        if not items: out.append(grey(f"  {empty}"))
+        for name, state, what in items:
+            out.extend(wrap(short(name), width, "  ", paint=bold))
+            out.extend(wrap(state, width, "    ", paint=grey))
+            if what: out.extend(wrap(what, width, "    "))
+
+    totals = f"{len(d['working'])} working, {len(d['hold'])} on hold, {len(d['stuck'])} stuck, {len(d['needs'])} need you"
+    out.append(bold(f"{time.strftime('%I:%M %p').lstrip('0')}  {totals}"))
+    out.append(grey(f"Manager chat: {d['manager'] or 'not open'}"))
+
+    head("WORKING", len(d["working"]), 28)
+    chats(d["working"], "Nothing is running.")
+    head("ON HOLD", len(d["hold"]), 25)
+    chats(d["hold"], "Nothing.")
+    head("OVERNIGHT PLAN", sum(not done for _, t in d["plan"] for done, _ in t), 91)
+    if not d["plan"]: out.append(grey("  Nothing queued."))
+    for name, todo in d["plan"]:
+        done = sum(x for x, _ in todo)
+        out.append("  " + bold(short(name)) + grey(f"  {done} of {len(todo)} done"))
+        first = True
+        for finished, text in todo:
+            if finished: continue
+            out.extend(wrap(re.sub(r"^\d+\. ", "", text), width, "    > " if first else "    - "))
+            first = False
+    head("STUCK", len(d["stuck"]), 160)
+    chats(d["stuck"], "Nothing. All good.")
+    head("NEEDS YOU", len(d["needs"]), 130)
+    if not d["needs"]: out.append(grey("  Nothing."))
+    for n, text in d["needs"]:
+        out.extend(wrap(text, width, f"  {n + '.' if n else '!':<4}"))
+    return out
+
+
+def live():
+    import termios, tty
+    fd = sys.stdin.fileno()
+    before = termios.tcgetattr(fd)
+    top, lines, drawn = 0, [], 0.0
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))
+    try:
+        tty.setcbreak(fd)
+        sys.stdout.write("\033[?1049h\033[?25l")
+        size = None
+        while True:
+            new = shutil.get_terminal_size()
+            if time.time() - drawn > REFRESH or new != size:
+                size, lines, drawn = new, render(new.columns - 1), time.time()
+            room = max(1, size.lines - 1)
+            last = max(0, len(lines) - room)
+            top = min(max(0, top), last)
+            more = "more below, arrow down" if top < last else "end" if last else ""
+            foot = grey(f"q quit  {more}"[:size.columns - 1])
+            sys.stdout.write("\033[H" + "".join(l + "\033[K\n" for l in lines[top:top + room]) + "\033[J"
+                             + f"\033[{size.lines};1H{foot}\033[K")
+            sys.stdout.flush()
+            if not select.select([fd], [], [], 1)[0]: continue
+            key = os.read(fd, 32)
+            if not key or key in (b"q", b"Q", b"\x1b"): return
+            step = {b"\x1b[A": -1, b"\x1bOA": -1, b"k": -1, b"\x1b[B": 1, b"\x1bOB": 1, b"j": 1,
+                    b"\x1b[5~": -room, b"\x1b[6~": room, b" ": room,
+                    b"\x1b[H": -10**6, b"\x1b[F": 10**6}
+            for k, v in step.items():
+                if key == k * (len(key) // len(k)): top += v * (len(key) // len(k))
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sys.stdout.write("\033[?25h\033[?1049l")
+        sys.stdout.flush()
+        termios.tcsetattr(fd, termios.TCSADRAIN, before)
+
+
+if __name__ == "__main__":
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print(__doc__.strip())
+    elif "--once" in sys.argv or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("\n".join(render(shutil.get_terminal_size().columns)))
+    else:
+        live()

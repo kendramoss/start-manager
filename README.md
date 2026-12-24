@@ -26,6 +26,15 @@
 
 The manager doesn't do the work itself, and can't approve anything you haven't already approved. The board is kept at `~/.claude/manager/board.md`. Checks run every 10 minutes, only while the manager chat is idle.
 
+## See it in a terminal
+
+```
+board          live screen, refreshes by itself (arrows scroll, q quits)
+board --once   print it once
+```
+
+Five parts: **WORKING**, **ON HOLD**, **OVERNIGHT PLAN**, **STUCK** and **NEEDS YOU**. It reads files on your computer, so it uses no tokens. The plan comes from each chat's [/overtime](https://github.com/kendramoss/start-overtime) log, and the Needs you list from the manager's board. A chat counts as stuck when it's busy but silent for 20 minutes, stopped for 30 minutes with tasks left, or closed with work unfinished. Needs Linux and Python 3.
+
 ## Install
 
 ```bash

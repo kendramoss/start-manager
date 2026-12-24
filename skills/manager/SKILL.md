@@ -45,6 +45,14 @@ Before anything else, every time, read `~/.claude/manager/rules.md` if it exists
 
 ListAgents again: add new chats (send them the status message), mark closed ones gone. Ask any chat with no update in 20 minutes how it's going. Look for collisions (same repo and branch: `git -C <repo> status -sb` and `git log -1` are fine to run, read-only). Update the board. Only tell the user if something changed that matters: a new question, a finished output, a collision, a stuck chat. Otherwise end quietly.
 
+## The `board` command
+
+The user can run `board` in a terminal for a live view (it uses no tokens). It reads `board.md` and the `/overtime` logs, so keep their format:
+
+- Newest dated section (`## `) at the top, with `### Chats` and `### Needs you` in it. Chats table columns: name, repo, branch, task, state, last update. Start the state with `working`, `waiting for the user`, `idle`, `blocked`, `stuck` or `done`.
+- **Needs you**: one line per item, `1. text`, most important first. Move finished items to `Decisions` and don't reuse their numbers the same day. Use the same numbers when you talk to the user.
+- Ask workers to keep their tasks as `- [ ]` lines in `~/.claude/overtime/<project folder>.md`.
+
 ## `status`
 
 Show the board: the chats table, **Needs you**, collisions, done today. Short.
