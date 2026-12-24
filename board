@@ -15,6 +15,7 @@ HOME = os.path.expanduser("~/.claude")
 REFRESH = 5            # seconds
 QUIET = 20 * 60        # busy, but nothing written for this long: stuck
 IDLE = 30 * 60         # idle this long with tasks left: stuck
+SPIN, FRAMES = "\ue000", "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"   # SPIN marks where the loader is drawn
 COLOUR = sys.stdout.isatty() or "--colour" in sys.argv
 
 
@@ -170,10 +171,12 @@ def render(width):
         label = f" {title} "
         out.extend(["", (style(label, f"1;97;48;5;{code}") if COLOUR else f"== {title} ==") + f" {count}"])
 
-    def chats(items, empty):
+    def chats(items, empty, mark=""):
         if not items: out.append(grey(f"  {empty}"))
         for name, state, what in items:
-            out.extend(wrap(short(name), width, "  ", paint=bold))
+            title = wrap(short(name), width - len(mark), "  ", paint=bold)
+            if mark: title[0] = "  " + style(mark, "1;38;5;28") + title[0].replace("  ", " ", 1)
+            out.extend(title)
             out.extend(wrap(state, width, "    ", paint=grey))
             if what: out.extend(wrap(what, width, "    "))
 
@@ -182,7 +185,7 @@ def render(width):
     out.append(grey(f"Manager chat: {d['manager'] or 'not open'}"))
 
     head("WORKING", len(d["working"]), 28)
-    chats(d["working"], "Nothing is running.")
+    chats(d["working"], "Nothing is running.", SPIN)
     head("ON HOLD", len(d["hold"]), 25)
     chats(d["hold"], "Nothing.")
     head("OVERNIGHT PLAN", sum(not done for _, t in d["plan"] for done, _ in t), 91)
@@ -224,10 +227,13 @@ def live():
             top = min(max(0, top), last)
             more = "more below, arrow down" if top < last else "end" if last else ""
             foot = grey(f"q quit  {more}"[:size.columns - 1])
-            sys.stdout.write("\033[H" + "".join(l + "\033[K\n" for l in lines[top:top + room]) + "\033[J"
+            shown = lines[top:top + room]
+            spinning = any(SPIN in l for l in shown)
+            frame = FRAMES[int(time.time() * 8) % len(FRAMES)]
+            sys.stdout.write("\033[H" + "".join(l.replace(SPIN, frame) + "\033[K\n" for l in shown) + "\033[J"
                              + f"\033[{size.lines};1H{foot}\033[K")
             sys.stdout.flush()
-            if not select.select([fd], [], [], 1)[0]: continue
+            if not select.select([fd], [], [], 0.125 if spinning else 1)[0]: continue
             key = os.read(fd, 32)
             if not key or key in (b"q", b"Q", b"\x1b"): return
             step = {b"\x1b[A": -1, b"\x1bOA": -1, b"k": -1, b"\x1b[B": 1, b"\x1bOB": 1, b"j": 1,
@@ -247,6 +253,6 @@ if __name__ == "__main__":
     if "-h" in sys.argv or "--help" in sys.argv:
         print(__doc__.strip())
     elif "--once" in sys.argv or not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print("\n".join(render(shutil.get_terminal_size().columns)))
+        print("\n".join(render(shutil.get_terminal_size().columns)).replace(SPIN, "*"))
     else:
         live()
