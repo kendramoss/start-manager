@@ -45,6 +45,10 @@ Before anything else, every time, read `~/.claude/manager/rules.md` if it exists
 
 ListAgents again: add new chats (send them the status message), mark closed ones gone. Ask any chat with no update in 20 minutes how it's going. Start a review for any chat that finished a batch (see Review after a batch). Look for collisions (same repo and branch: `git -C <repo> status -sb` and `git log -1` are fine to run, read-only). Update the board. Only tell the user if something changed that matters: a new question, a finished output, a collision, a stuck chat. Otherwise end quietly.
 
+## Day and night
+
+Don't save work for the night when the day is quiet. If the user is around and the chats have little to do (10 open tasks or fewer in total), start the overnight plan now: give each task to its chat, or put it on hold with the reason if it waits for the user. Keep an overnight plan only for what doesn't fit in the day.
+
 ## Review after a batch
 
 When a chat finishes a batch of GitHub issues, or stops with nothing left it can do, have the project reviewed before it rests:

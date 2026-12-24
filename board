@@ -15,6 +15,8 @@ HOME = os.path.expanduser("~/.claude")
 REFRESH = 5            # seconds
 QUIET = 20 * 60        # busy, but nothing written for this long: stuck
 IDLE = 30 * 60         # idle this long with tasks left: stuck
+DAY = range(8, 24)      # hours when a short overnight plan is shown as today's work
+SHORT = 10             # tasks: a plan this size or smaller is short
 SPIN, FRAMES = "\ue000", "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"   # SPIN marks where the loader is drawn
 COLOUR = sys.stdout.isatty() or "--colour" in sys.argv
 
@@ -167,6 +169,9 @@ def render(width):
     width = min(width, 110)
     out = []
 
+    left = {name: [re.sub(r"^\d+\. ", "", t) for done, t in todo if not done] for name, todo in d["plan"]}
+    today = time.localtime().tm_hour in DAY and 0 < sum(map(len, left.values())) <= SHORT
+
     def head(title, count, code):
         label = f" {title} "
         out.extend(["", (style(label, f"1;97;48;5;{code}") if COLOUR else f"== {title} ==") + f" {count}"])
@@ -179,6 +184,8 @@ def render(width):
             out.extend(title)
             out.extend(wrap(state, width, "    ", paint=grey))
             if what: out.extend(wrap(what, width, "    "))
+            for text in left.get(name, [])[1:] if today else []:
+                out.extend(wrap(text, width, "    - ", paint=grey))
 
     totals = f"{len(d['working'])} working, {len(d['hold'])} on hold, {len(d['stuck'])} stuck, {len(d['needs'])} need you"
     out.append(bold(f"{time.strftime('%I:%M %p').lstrip('0')}  {totals}"))
@@ -188,9 +195,10 @@ def render(width):
     chats(d["working"], "Nothing is running.", SPIN)
     head("ON HOLD", len(d["hold"]), 25)
     chats(d["hold"], "Nothing.")
-    head("OVERNIGHT PLAN", sum(not done for _, t in d["plan"] for done, _ in t), 91)
-    if not d["plan"]: out.append(grey("  Nothing queued."))
-    for name, todo in d["plan"]:
+    head("OVERNIGHT PLAN", 0 if today else sum(map(len, left.values())), 91)
+    if today: out.append(grey("  Short list, so it's being done today. See above."))
+    elif not d["plan"]: out.append(grey("  Nothing queued."))
+    for name, todo in [] if today else d["plan"]:
         done = sum(x for x, _ in todo)
         out.append("  " + bold(short(name)) + grey(f"  {done} of {len(todo)} done"))
         first = True

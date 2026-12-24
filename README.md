@@ -34,7 +34,7 @@ board          live screen, refreshes by itself (arrows scroll, q quits)
 board --once   print it once
 ```
 
-Five parts: **WORKING**, **ON HOLD**, **OVERNIGHT PLAN**, **STUCK** and **NEEDS YOU**. It reads files on your computer, so it uses no tokens. The plan comes from each chat's [/overtime](https://github.com/kendramoss/start-overtime) log, and the Needs you list from the manager's board. A chat counts as stuck when it's busy but silent for 20 minutes, stopped for 30 minutes with tasks left, or closed with work unfinished. Needs Linux and Python 3.
+Five parts: **WORKING**, **ON HOLD**, **OVERNIGHT PLAN**, **STUCK** and **NEEDS YOU**. It reads files on your computer, so it uses no tokens. The plan comes from each chat's [/overtime](https://github.com/kendramoss/start-overtime) log, and the Needs you list from the manager's board. A chat counts as stuck when it's busy but silent for 20 minutes, stopped for 30 minutes with tasks left, or closed with work unfinished. In the day (8 AM to midnight), a plan of 10 tasks or fewer is shown under WORKING and ON HOLD instead, because it's being done now. Needs Linux and Python 3.
 
 ## Install
 
