@@ -260,25 +260,38 @@ def collect():
 
 
 def wrap(text, width, first="", rest=None, paint=None, links=True):
-    """Wrap whole lines, never cut. file:// links become a short name you can ctrl+click."""
-    found = {}
-
-    def swap(m):
+    """Wrap whole lines, never cut. Links get a short name you can ctrl+click.
+    A link that is split over lines opens the whole address from every piece."""
+    text = re.sub(r"[*`]|~~", "", text)
+    plain, target, at = "", [], 0        # target: one address (or None) for each visible character
+    for m in re.finditer(r"(?:file|https?)://\S+", text):
         url = m.group(0).rstrip(".,;:)")
-        tail = m.group(0)[len(url):]
         bits = url.rstrip("/").split("/")
-        label = "/".join(bits[-2:]) if bits[-1].startswith("index.") else bits[-1]
-        found[label] = url
-        return label + tail
-    text = re.sub(r"file://\S+", swap, re.sub(r"[*`]|~~", "", text))
+        if not url.startswith("file:"): label = url.split("://", 1)[1].rstrip("/")
+        else: label = "/".join(bits[-2:]) if bits[-1].startswith("index.") else bits[-1]
+        before = text[at:m.start()]
+        plain += before + label
+        target += [None] * len("".join(before.split())) + [url] * len(label)
+        at = m.start() + len(url)
+    plain += text[at:]
+    target += [None] * len("".join(text[at:].split()))
     rest = " " * len(first) if rest is None else rest
-    lines = textwrap.wrap(text, max(16, width), initial_indent=first, subsequent_indent=rest,
+    lines = textwrap.wrap(plain, max(16, width), initial_indent=first, subsequent_indent=rest,
                           break_on_hyphens=False) or [first]
-    if paint: lines = [paint(l) for l in lines]
-    if COLOUR and links:
-        for label, url in found.items():
-            lines = [l.replace(label, f"\033]8;;{url}\033\\\033[4m{label}\033[24m\033]8;;\033\\") for l in lines]
-    return lines
+    if COLOUR and links and any(target):
+        left = iter(target)
+        for i, l in enumerate(lines):
+            indent = len(rest if i else first)
+            done, now = l[:indent], None
+            for c in l[indent:]:
+                url = None if c.isspace() else next(left, None)
+                if url != now:
+                    if now: done += "\033[24m\033]8;;\033\\"
+                    if url: done += f"\033]8;;{url}\033\\\033[4m"
+                    now = url
+                done += c
+            lines[i] = done + ("\033[24m\033]8;;\033\\" if now else "")
+    return [paint(l) for l in lines] if paint else lines
 
 
 def render(width):
