@@ -66,7 +66,9 @@ The user can run `board` in a terminal for a live view (it uses no tokens). It r
 
 - Newest dated section (`## `) at the top, with `### Chats` and `### Needs you` in it. Chats table columns: name, repo, branch, task, state, last update. Start the state with `working`, `waiting for the user`, `idle`, `blocked`, `stuck` or `done`.
 - **Needs you**: one line per item, `1. text`, most important first. Move finished items to `Decisions` and don't reuse their numbers the same day. Use the same numbers when you talk to the user.
-- Ask workers to keep their tasks as `- [ ]` lines in `~/.claude/overtime/<project folder>.md`.
+- Ask workers to keep their tasks as short `- [ ]` lines in `~/.claude/overtime/<project folder>.md`, with times: `(~30 min, started 09:55)`, then `(~30 min, took 25 min)`.
+- Keep Needs you lines short: `1. project: what to do (~20 min)`. Leave the time out if you don't know it.
+- `board` reloads itself in the same window when it's updated. Never close and reopen a window the user has placed.
 
 ## `status`
 

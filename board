@@ -4,9 +4,13 @@
   board          live screen, refreshes by itself (arrows scroll, q quits)
   board --once   print it once
 
+Columns: number, done or not, task, time needed, time spent. The task column grows with the window.
+A task line in a log can carry its times: "- [ ] Fix login (~30 min, started 09:55)", "- [x] Fix login (~30 min, took 25 min)".
+
 It only reads files on this computer, so it uses no tokens:
   ~/.claude/sessions/*.json       which chats are open, and busy or idle
   ~/.claude/overtime/<folder>.md  each chat's task list (/overtime)
+  <project>/issue-estimates.md    time needed, when the task line has none (/issues)
   ~/.claude/manager/board.md      the manager's notes and the Needs you list (/manager)
 """
 import glob, json, os, re, select, shutil, signal, sys, textwrap, time
@@ -58,6 +62,53 @@ def short(name):
     return re.sub(r"[- ]hackathon(-\d{4})?( issue batch)?$", "", name) or name
 
 
+def minutes(text):
+    h, m = re.search(r"(\d+)\s*h", text), re.search(r"(\d+)\s*m", text)
+    return (int(h[1]) * 60 if h else 0) + (int(m[1]) if m else 0) if h or m else None
+
+
+def length(m):
+    if m is None: return "-"
+    return f"{m} min" if m < 60 else f"{m // 60} h {m % 60} m" if m % 60 else f"{m // 60} h"
+
+
+def estimates(cwd):
+    """{issue number: minutes} from the project's issue-estimates.md."""
+    out, col = {}, None
+    text = read(f"{cwd}/issue-estimates.md") or read(f"{cwd}/docs/issue-estimates.md")
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if "Time" in cells and "Issue" in cells: col = cells.index("Time")
+        n = re.match(r"\[#(\d+)\]", cells[0])
+        if n and col and len(cells) > col and minutes(cells[col]) is not None: out[n[1]] = minutes(cells[col])
+    return out
+
+
+def rows(todo, sizes):
+    """[{n, of, done, now, text, need, spent}] for a task list."""
+    out, current = [], True
+    for i, (done, text) in enumerate(todo, 1):
+        need = spent = None
+        for group in re.findall(r"\(([^()]*)\)", text):
+            parts = [x.strip() for x in group.split(",")]
+            if not all(re.match(r"~\s*\d|took \d|started \d", x) for x in parts): continue
+            text = text.replace(f"({group})", "")
+            for x in parts:
+                if x[0] == "~": need = minutes(x)
+                elif x.startswith("took"): spent = minutes(x)
+                else:
+                    at = re.search(r"(\d{1,2}):(\d\d)", x)
+                    t = time.localtime()
+                    if at and not done: spent = (t.tm_hour * 60 + t.tm_min - int(at[1]) * 60 - int(at[2])) % 1440
+        if need is None and not done and not re.search(r"\b(close|merge)\b", text[:20], re.I):
+            known = [sizes[n] for n in dict.fromkeys(re.findall(r"#(\d+)", text)) if n in sizes]
+            need = sum(known) if known else None
+        out.append(dict(n=i, of=len(todo), done=done, now=current and not done, need=need, spent=spent,
+                        text=re.sub(r"\s+", " ", re.sub(r"^\d+\. ", "", text)).strip()))
+        if not done: current = False
+    return out
+
+
 def last_activity(sid):
     times = []
     for p in glob.glob(f"{HOME}/projects/*/{sid}.jsonl") + glob.glob(f"{HOME}/projects/*/{sid}/**/*.jsonl", recursive=True):
@@ -97,7 +148,7 @@ def manager_notes():
 def collect():
     now = time.time()
     notes, needs = manager_notes()
-    out = {"working": [], "hold": [], "plan": [], "stuck": [], "needs": [], "manager": None}
+    out = {"working": [], "hold": [], "stuck": [], "needs": [], "manager": None}
     seen = set()
     for path in sorted(glob.glob(f"{HOME}/sessions/*.json")):
         try: s = json.loads(read(path))
@@ -112,106 +163,122 @@ def collect():
         note = notes.get(name, {})
         state = note.get("state", "")
         # Chats started in the same folder would share a log, so only use one that belongs to a project.
-        folder = os.path.basename(s.get("cwd", ""))
-        todo = [] if folder == "chat" else tasks(folder)
-        left = [t for done, t in todo if not done]
+        cwd = s.get("cwd", "")
+        folder = os.path.basename(cwd)
+        todo = [] if folder == "chat" else rows(tasks(folder), estimates(cwd))
+        left = sum(not t["done"] for t in todo)
         changed = s.get("statusUpdatedAt", 0) / 1000
         active = max(last_activity(s.get("sessionId", "?")), changed)
-        what = re.sub(r"^\d+\. ", "", left[0]) if left else note.get("task", "")
-        if left and status in ("busy", "idle"):
-            out["plan"].append((name, todo))
+        if not left:
+            todo = [dict(n=1, of=1, done=False, now=False, need=None, spent=None, text=note["task"])] if note.get("task") else []
+        chat = dict(name=short(name) if folder == "chat" else folder, left=left, rows=todo, state=state)
+
+        def put(where, words):
+            chat["state"] = words
+            out[where].append(chat)
         if re.search(r"\b(stuck|blocked)\b", state, re.I):
-            out["stuck"].append((name, state, what))
+            put("stuck", state)
         elif status == "waiting":
-            out["needs"].append((None, f"{short(name)}: this chat is waiting for your answer. Open it."))
-            out["hold"].append((name, "waiting for you in that chat", what))
+            out["needs"].append((None, f"{chat['name']}: this chat is waiting for your answer. Open it."))
+            put("hold", "waiting for you in that chat")
         elif status == "busy" and now - active > QUIET:
-            out["stuck"].append((name, f"busy, but nothing new since {ago(now - active)}", what))
+            put("stuck", f"busy, but nothing new since {ago(now - active)}")
         elif status == "busy":
-            out["working"].append((name, f"active {ago(now - active)}", what))
+            put("working", f"active {ago(now - active)}")
         elif left and now - changed > IDLE:
-            out["stuck"].append((name, f"stopped {ago(now - changed)} with {len(left)} left", what))
+            put("stuck", f"stopped {ago(now - changed)} with {left} left")
         elif left:
-            out["working"].append((name, f"short break, {len(left)} left", what))
+            put("working", f"short break, {left} left")
         else:
-            out["hold"].append((name, state or f"idle, last active {ago(now - active)}", note.get("task", "")))
+            put("hold", state or f"idle, last active {ago(now - active)}")
     for name, note in notes.items():
         if name not in seen and note["state"].lower().startswith("working"):
-            out["stuck"].append((name, "the chat is closed, but it still had work", note["task"]))
+            out["stuck"].append(dict(name=short(name), left=1, state="the chat is closed, but it still had work", rows=[
+                dict(n=1, of=1, done=False, now=False, need=None, spent=None, text=note["task"])]))
     out["needs"] += needs
     return out
 
 
-def wrap(text, width, first="", rest=None, paint=None):
+def wrap(text, width, first="", rest=None, paint=None, links=True):
     """Wrap whole lines, never cut. file:// links become a short name you can ctrl+click."""
-    links = {}
+    found = {}
 
     def swap(m):
         url = m.group(0).rstrip(".,;:)")
         tail = m.group(0)[len(url):]
         bits = url.rstrip("/").split("/")
         label = "/".join(bits[-2:]) if bits[-1].startswith("index.") else bits[-1]
-        links[label] = url
+        found[label] = url
         return label + tail
     text = re.sub(r"file://\S+", swap, re.sub(r"[*`]|~~", "", text))
     rest = " " * len(first) if rest is None else rest
-    lines = textwrap.wrap(text, max(20, width), initial_indent=first, subsequent_indent=rest,
+    lines = textwrap.wrap(text, max(16, width), initial_indent=first, subsequent_indent=rest,
                           break_on_hyphens=False) or [first]
     if paint: lines = [paint(l) for l in lines]
-    if COLOUR:
-        for label, url in links.items():
+    if COLOUR and links:
+        for label, url in found.items():
             lines = [l.replace(label, f"\033]8;;{url}\033\\\033[4m{label}\033[24m\033]8;;\033\\") for l in lines]
     return lines
 
 
 def render(width):
     d = collect()
-    width = min(width, 110)
     out = []
-
-    left = {name: [re.sub(r"^\d+\. ", "", t) for done, t in todo if not done] for name, todo in d["plan"]}
-    today = time.localtime().tm_hour in DAY and 0 < sum(map(len, left.values())) <= SHORT
+    A, B, T = 5, 4, 8                                   # number, done, each time column
+    task = max(16, width - 2 - A - 1 - B - 1 - 2 * (T + 1))
 
     def head(title, count, code):
-        label = f" {title} "
-        out.extend(["", (style(label, f"1;97;48;5;{code}") if COLOUR else f"== {title} ==") + f" {count}"])
+        out.extend(["", style(f"[{title}]", f"1;38;5;{code}") + f" {count}"])
 
-    def chats(items, empty, mark=""):
+    def line(a, b, text, need="", spent="", paint=None):
+        """One row. Only the task wraps, and only inside its own column."""
+        for i, (raw, shown) in enumerate(zip(wrap(text, task, links=False), wrap(text, task, paint=paint))):
+            pad = " " * max(0, task - len(raw))
+            if i: out.append(" " * (2 + A + 1 + B + 1) + shown)
+            else: out.append(f"  {a:<{A}} {b}{' ' * (B - (1 if SPIN in b else len(b)))} {shown}{pad} {need:>{T}} {spent:>{T}}".rstrip())
+
+    def chats(items, empty, pick=lambda t: True):
         if not items: out.append(grey(f"  {empty}"))
-        for name, state, what in items:
-            title = wrap(short(name), width - len(mark), "  ", paint=bold)
-            if mark: title[0] = "  " + style(mark, "1;38;5;28") + title[0].replace("  ", " ", 1)
-            out.extend(title)
-            out.extend(wrap(state, width, "    ", paint=grey))
-            if what: out.extend(wrap(what, width, "    "))
-            for text in left.get(name, [])[1:] if today else []:
-                out.extend(wrap(text, width, "    - ", paint=grey))
+        for c in items:
+            out.extend(wrap(c["name"], width, paint=bold))
+            out.extend(wrap(c["state"], width, "  ", paint=grey))
+            for t in filter(pick, c["rows"]):
+                mark = "done" if t["done"] else style(SPIN, "1;38;5;28") if t["now"] and c in d["working"] else ""
+                line(f"{t['n']}/{t['of']}", mark, t["text"], length(t["need"]), length(t["spent"]), grey if t["done"] else None)
 
-    totals = f"{len(d['working'])} working, {len(d['hold'])} on hold, {len(d['stuck'])} stuck, {len(d['needs'])} need you"
-    out.append(bold(f"{time.strftime('%I:%M %p').lstrip('0')}  {totals}"))
+    everyone = d["working"] + d["hold"] + d["stuck"]
+    left = sum(c["left"] for c in everyone if c["rows"])
+    today = time.localtime().tm_hour in DAY and left <= SHORT
+    out.append(bold(f"{time.strftime('%I:%M %p').lstrip('0')}  {len(d['working'])} working, {len(d['hold'])} on hold, "
+                    f"{len(d['stuck'])} stuck, {len(d['needs'])} need you"))
     out.append(grey(f"Manager chat: {d['manager'] or 'not open'}"))
+    line("#", "", "Task", "Needs", "Spent", grey)
 
+    now_only = (lambda t: True) if today else (lambda t: t["now"] or t["of"] == 1)
     head("WORKING", len(d["working"]), 28)
-    chats(d["working"], "Nothing is running.", SPIN)
+    chats(d["working"], "Nothing is running.", now_only)
     head("ON HOLD", len(d["hold"]), 25)
     chats(d["hold"], "Nothing.")
-    head("OVERNIGHT PLAN", 0 if today else sum(map(len, left.values())), 91)
-    if today: out.append(grey("  Short list, so it's being done today. See above."))
-    elif not d["plan"]: out.append(grey("  Nothing queued."))
-    for name, todo in [] if today else d["plan"]:
-        done = sum(x for x, _ in todo)
-        out.append("  " + bold(short(name)) + grey(f"  {done} of {len(todo)} done"))
-        first = True
-        for finished, text in todo:
-            if finished: continue
-            out.extend(wrap(re.sub(r"^\d+\. ", "", text), width, "    > " if first else "    - "))
-            first = False
+    planned = [] if today else [dict(c, state=f"{sum(t['done'] for t in c['rows'])} of {len(c['rows'])} done")
+                                for c in d["working"] if c["left"] > 1]
+    head("OVERNIGHT PLAN", sum(c["left"] - 1 for c in planned), 91)
+    chats(planned, "Short list, so it's being done today. See above." if today and left else "Nothing queued.",
+          lambda t: not t["done"] and not t["now"])
     head("STUCK", len(d["stuck"]), 160)
-    chats(d["stuck"], "Nothing. All good.")
+    chats(d["stuck"], "Nothing. All good.", lambda t: not t["done"])
     head("NEEDS YOU", len(d["needs"]), 130)
     if not d["needs"]: out.append(grey("  Nothing."))
+    groups = {}
     for n, text in d["needs"]:
-        out.extend(wrap(text, width, f"  {n + '.' if n else '!':<4}"))
+        who, _, what = text.partition(": ")
+        if not what: who, what = "Other", text
+        urgent = "MOST IMPORTANT" in who
+        groups.setdefault(re.sub(r",? *MOST IMPORTANT", "", who), []).append((n, urgent, what))
+    for who, items in groups.items():
+        out.extend(wrap(who, width, paint=bold))
+        for n, urgent, what in items:
+            t = rows([(False, what)], {})[0]
+            line(n or "!", "1st" if urgent else "", t["text"], length(t["need"]) if t["need"] else "")
     return out
 
 
@@ -219,7 +286,9 @@ def live():
     import termios, tty
     fd = sys.stdin.fileno()
     before = termios.tcgetattr(fd)
-    top, lines, drawn = 0, [], 0.0
+    top, lines, drawn, reload = 0, [], 0.0, False
+    me = os.path.realpath(__file__)
+    version = os.path.getmtime(me)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))
     try:
@@ -229,6 +298,13 @@ def live():
         while True:
             new = shutil.get_terminal_size()
             if time.time() - drawn > REFRESH or new != size:
+                try:
+                    if os.path.getmtime(me) != version:   # updated: start the new one in this same window
+                        version = os.path.getmtime(me)
+                        with open(me) as f: compile(f.read(), me, "exec")
+                        reload = True
+                        break
+                except (OSError, SyntaxError, ValueError): pass
                 size, lines, drawn = new, render(new.columns - 1), time.time()
             room = max(1, size.lines - 1)
             last = max(0, len(lines) - room)
@@ -241,7 +317,7 @@ def live():
             sys.stdout.write("\033[H" + "".join(l.replace(SPIN, frame) + "\033[K\n" for l in shown) + "\033[J"
                              + f"\033[{size.lines};1H{foot}\033[K")
             sys.stdout.flush()
-            if not select.select([fd], [], [], 0.125 if spinning else 1)[0]: continue
+            if not select.select([fd], [], [], 0.125 if spinning else 0.5)[0]: continue
             key = os.read(fd, 32)
             if not key or key in (b"q", b"Q", b"\x1b"): return
             step = {b"\x1b[A": -1, b"\x1bOA": -1, b"k": -1, b"\x1b[B": 1, b"\x1bOB": 1, b"j": 1,
@@ -255,6 +331,7 @@ def live():
         sys.stdout.write("\033[?25h\033[?1049l")
         sys.stdout.flush()
         termios.tcsetattr(fd, termios.TCSADRAIN, before)
+    if reload: os.execv(sys.executable, [sys.executable, me] + sys.argv[1:])
 
 
 if __name__ == "__main__":
