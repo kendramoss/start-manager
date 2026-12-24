@@ -43,7 +43,18 @@ Before anything else, every time, read `~/.claude/manager/rules.md` if it exists
 
 ## `check`
 
-ListAgents again: add new chats (send them the status message), mark closed ones gone. Ask any chat with no update in 20 minutes how it's going. Look for collisions (same repo and branch: `git -C <repo> status -sb` and `git log -1` are fine to run, read-only). Update the board. Only tell the user if something changed that matters: a new question, a finished output, a collision, a stuck chat. Otherwise end quietly.
+ListAgents again: add new chats (send them the status message), mark closed ones gone. Ask any chat with no update in 20 minutes how it's going. Start a review for any chat that finished a batch (see Review after a batch). Look for collisions (same repo and branch: `git -C <repo> status -sb` and `git log -1` are fine to run, read-only). Update the board. Only tell the user if something changed that matters: a new question, a finished output, a collision, a stuck chat. Otherwise end quietly.
+
+## Review after a batch
+
+When a chat finishes a batch of GitHub issues, or stops with nothing left it can do, have the project reviewed before it rests:
+
+1. Ask that chat to run one agent with fresh eyes over the code and the real pages: bugs, UX problems and above all the user flow, for each kind of user, on phone and desktop size. If the chat is closed, start the agent yourself.
+2. Check each finding, search open and closed issues for the same thing, then file the real ones as GitHub issues, worst first.
+3. Clear bugs and small UX problems go to the chat as its next batch. A change to a screen's design gets a mock first and waits for the user.
+4. Review once per batch, and only what changed since the last review. Skip it if nothing changed, or if the project is submitted and frozen. Note the reviewed commit on the board under `Reviews`.
+
+A chat that is stuck in the middle of its work needs help first (see Stuck chats), then the review.
 
 ## The `board` command
 

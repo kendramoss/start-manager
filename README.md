@@ -20,7 +20,8 @@
 6. **Progress:** commits, pull requests and finished outputs, opening anything you can look at or listen to.
 7. **Stuck chats:** nudges them, or moves their task to another chat.
 8. **Handoffs:** tells a chat when what it's waiting for from another chat is ready.
-9. **Reports:** the board on demand, and a summary for when you're back.
+9. **Reviews:** after each batch, an agent checks the code and the pages for bugs, UX problems and user flow, and files what it finds as issues.
+10. **Reports:** the board on demand, and a summary for when you're back.
 
 **Personal rules (optional):** put how you talk and how you like decisions made in `~/.claude/manager/rules.md`. Only the manager reads it, and it stays on your computer.
 
